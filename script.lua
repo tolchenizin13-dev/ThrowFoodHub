@@ -315,7 +315,7 @@ local farmLabel = createToggle("Авто-фарм TapBonus (0)", function(state)
 end)
 
 local startAutoFarmLoop
-createToggle("Авто фарм (ТП + Бросок 20)", function(state)
+createToggle("Авто фарм (ТП + 20 + 1к/сек)", function(state)
 	autoFarmEnabled = state
 	farmSessionId += 1
 	updateBotCursorVisibility()
@@ -476,26 +476,27 @@ local function isThrowMeterActive()
 	return (meter and meter.Visible) == true
 end
 
--- Кликает во время полёта еды и мгновенно тормозит, если началась новая шкала (чтобы не нажать 7!)
-local function startPostThrowClicker()
+-- Делает ровно 1 клик каждую секунду после броска, пока не закончится сцена ThrowSequence
+local function start1SecClickerUntilNextThrow()
 	postClickThreadId += 1
 	local myClickId = postClickThreadId
 	local myFarmId = farmSessionId
 	isPostThrowing = true
 
 	task.spawn(function()
-		task.wait(0.35)
-		local maxEndTime = tick() + 25
-		while tick() < maxEndTime and not isKilled and autoFarmEnabled and farmSessionId == myFarmId and postClickThreadId == myClickId do
-			local seq = playerGui:FindFirstChild("ThrowSequence")
-			-- Жёсткая защита: если бросок закончился ИЛИ снова появилась шкала Meter — немедленно стоп!
-			if not seq or isThrowMeterActive() then
+		task.wait(1.0)
+		while not isKilled and autoFarmEnabled and farmSessionId == myFarmId and postClickThreadId == myClickId do
+			local seqGui = playerGui:FindFirstChild("ThrowSequence")
+			local seqWorld = workspace:FindFirstChild("ThrowSequence_" .. player.Name)
+
+			-- Если сцена броска завершилась (пропал GUI и папка в Workspace) или началась новая шкала Meter — выходим и идём на новый бросок
+			if (not seqGui and not seqWorld) or isThrowMeterActive() then
 				break
 			end
 
 			local clickPos = getThrowClickPosition()
 			virtualScreenClick(clickPos, nil)
-			task.wait(0.45)
+			task.wait(1.0) -- Ровно 1 клик в секунду
 		end
 
 		if postClickThreadId == myClickId then
@@ -518,22 +519,23 @@ local function executeThrowInput()
 		keyrelease(0x20)
 	end
 
-	startPostThrowClicker()
+	start1SecClickerUntilNextThrow()
 end
 
--- Цикл телепортации в StarterArea (работает только когда бросок полностью завершён)
+-- Бесконечный цикл авто-фарма (ТП в StarterArea -> бросок 20 -> 1 клик/сек -> ТП на следующий бросок)
 startAutoFarmLoop = function(mySession)
 	task.spawn(function()
 		local stuckAtStartTime = 0
 
 		while not isKilled and autoFarmEnabled and farmSessionId == mySession do
-			local seq = playerGui:FindFirstChild("ThrowSequence")
+			local seqGui = playerGui:FindFirstChild("ThrowSequence")
+			local seqWorld = workspace:FindFirstChild("ThrowSequence_" .. player.Name)
 
-			if isPostThrowing or seq then
+			if isPostThrowing or seqGui or seqWorld then
 				stuckAtStartTime = 0
-				task.wait(0.1)
+				task.wait(0.15)
 			else
-				-- Броска нет -> ТП в StarterArea
+				-- Предыдущий бросок полностью закончен -> ТП в StarterArea на следующий бросок
 				local targetPos = getStarterAreaPosition()
 				local char = player.Character
 				local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -566,7 +568,7 @@ startAutoFarmLoop = function(mySession)
 	end)
 end
 
--- Сверхточный перехват цифры 20 в RenderStepped (без задержки после ТП)
+-- Точный перехват цифры 20 в RenderStepped
 local lastNum = 0
 local precisionConn = RunService.RenderStepped:Connect(function()
 	if isKilled or not autoFarmEnabled or isPostThrowing then
